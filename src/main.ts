@@ -1,6 +1,7 @@
 // Girotondo — arena polare che gira: una pallina orbita al centro, anelli spezzati arrivano da fuori.
 // Sinistra/destra (frecce, A/D, o tieni premuta una metà dello schermo). Sopravvivi.
 
+import { showInstall } from "./install";
 import { board, displayName, player, setNick, submit, type Board } from "./scores";
 
 const cv = document.getElementById("c") as HTMLCanvasElement;
@@ -161,6 +162,7 @@ const total = () => Math.round(best.reduce((a, b) => a + b, 0) * 100);
 async function refreshBoard() { lb = await board(10); }
 refreshBoard();
 function showNick(on: boolean) {
+  showInstall(on);
   if (!on && typing()) nickInput.blur();
   nickForm.hidden = !on;
 }
@@ -503,3 +505,6 @@ function frame(now: number) {
 reset();
 showNick(true);
 requestAnimationFrame(frame);
+
+// service worker minimo: serve solo perché Chrome offra "Aggiungi alla Home"; non mette niente in cache
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
