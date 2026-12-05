@@ -1,5 +1,5 @@
 // Girotondo — arena polare che gira: una pallina orbita al centro, anelli spezzati arrivano da fuori.
-// Sinistra/destra (frecce, A/D, metà schermo o pad sui telefoni). Sopravvivi.
+// Sinistra/destra (frecce, A/D, o tieni premuta una metà dello schermo). Sopravvivi.
 
 import { board, displayName, player, setNick, submit, type Board } from "./scores";
 
@@ -7,8 +7,7 @@ const cv = document.getElementById("c") as HTMLCanvasElement;
 const ctx = cv.getContext("2d")!;
 const TAU = Math.PI * 2;
 
-const hasPad = matchMedia("(pointer: coarse)").matches || location.search.includes("touch");
-if (hasPad) document.body.classList.add("has-pad");
+const isTouch = matchMedia("(pointer: coarse)").matches || location.search.includes("touch");
 
 let W = 0, H = 0, DPR = 1;
 function resize() {
@@ -169,9 +168,9 @@ function showNick(on: boolean) {
 // ---------- input ----------
 const keys = new Set<string>();
 let touchDir = 0;
-const held = new Map<number, number>(); // pointerId -> direzione, per i bottoni del pad
+const held = new Map<number, number>(); // pointerId -> direzione, per le dita sullo schermo
 const syncPad = () => { let d = 0; for (const v of held.values()) d += v; touchDir = Math.sign(d); };
-function releaseAll() { keys.clear(); held.clear(); touchDir = 0; document.querySelectorAll(".pad button").forEach((b) => b.classList.remove("on")); }
+function releaseAll() { keys.clear(); held.clear(); touchDir = 0;  }
 addEventListener("blur", releaseAll);
 document.addEventListener("visibilitychange", () => document.hidden && releaseAll());
 addEventListener("keydown", (e) => {
@@ -197,31 +196,23 @@ function dirInput() {
   if (keys.has("ArrowRight") || keys.has("d") || keys.has("D")) d += 1;
   return Math.sign(d);
 }
-// pad sui telefoni
-function bindBtn(id: string, d: number) {
-  const b = document.getElementById(id)!;
-  const on = (e: PointerEvent) => { e.preventDefault(); b.setPointerCapture(e.pointerId); b.classList.add("on"); held.set(e.pointerId, d); syncPad(); action(); };
-  const off = (e: PointerEvent) => {
-    held.delete(e.pointerId); syncPad();
-    if (![...held.values()].includes(d)) b.classList.remove("on");
-  };
-  b.addEventListener("pointerdown", on);
-  for (const ev of ["pointerup", "pointercancel", "lostpointercapture"] as const) b.addEventListener(ev, off);
-  b.addEventListener("contextmenu", (e) => e.preventDefault());
-}
-bindBtn("bl", -1); bindBtn("br", 1);
-// desktop: metà schermo col mouse; menu: tap su frecce in alto cambia livello
+// tocco (e mouse): tieni premuta la metà sinistra o destra dello schermo; niente bottoni a schermo.
+// Menu e fine partita: un tocco parte, in alto (sul titolo) cambia livello.
 cv.addEventListener("pointerdown", (e) => {
+  e.preventDefault();
   audioInit();
   if (state !== "play") {
-    if (e.offsetY < H * 0.25) { lvl = (lvl + (e.offsetX > W / 2 ? 1 : LEVELS.length - 1)) % LEVELS.length; return; }
-    action(); return;
+    if (state === "menu" && e.offsetY < H * 0.25) { lvl = (lvl + (e.offsetX > W / 2 ? 1 : LEVELS.length - 1)) % LEVELS.length; return; }
+    action();
+    if (state !== "play") return;
   }
-  if (hasPad) return;
   cv.setPointerCapture(e.pointerId);
-  touchDir = e.offsetX < W / 2 ? -1 : 1;
+  held.set(e.pointerId, e.offsetX < W / 2 ? -1 : 1);
+  syncPad();
 });
-for (const ev of ["pointerup", "pointercancel", "lostpointercapture"] as const) cv.addEventListener(ev, () => { if (!hasPad) touchDir = 0; });
+const lift = (e: PointerEvent) => { held.delete(e.pointerId); syncPad(); };
+for (const ev of ["pointerup", "pointercancel", "lostpointercapture"] as const) cv.addEventListener(ev, lift);
+cv.addEventListener("contextmenu", (e) => e.preventDefault());
 function toggleMute() {
   muted = !muted; localStorage.setItem("giro.mute", muted ? "1" : "0");
   if (master) master.gain.value = muted ? 0 : 0.5;
@@ -397,7 +388,7 @@ function hud(hue: number) {
     text(`in classifica: ${(total() / 100).toFixed(2)} s (somma dei record dei 4 livelli)`, W / 2, y, s * 0.026, "center", 600); y += s * 0.06;
     y = podium(hue, y, Math.min(W * 0.9, 460));
     ctx.fillStyle = "#fffa";
-    text(hasPad ? "tocca ◀ ▶ per riprovare" : "spazio per riprovare · esc per il menu", W / 2, Math.min(y + s * 0.02, H * 0.78), s * 0.028, "center", 600);
+    text(isTouch ? "tocca per riprovare" : "spazio per riprovare · esc per il menu", W / 2, Math.min(y + s * 0.02, H * 0.78), s * 0.028, "center", 600);
   }
   if (state === "menu") {
     const L = LEVELS[lvl];
@@ -409,9 +400,9 @@ function hud(hue: number) {
     text(`livello ${lvl + 1}/${LEVELS.length} · record ${best[lvl].toFixed(2)} s`, W / 2, H * 0.05 + s * 0.175, s * 0.028, "center", 600);
     miniBoard(hue, H * 0.05 + s * 0.24, Math.min(W * 0.86, 360));
     ctx.fillStyle = "#fff";
-    text(hasPad ? "tocca ◀ ▶ per giocare" : "SPAZIO per giocare", W / 2, H * 0.7, s * 0.042);
+    text(isTouch ? "tocca per giocare" : "SPAZIO per giocare", W / 2, H * 0.7, s * 0.042);
     ctx.fillStyle = "#fff9";
-    text(hasPad ? "◀ ▶ per girare · tocca il titolo per cambiare livello" : "← → o A D per girare · ↑ ↓ cambia livello · M audio", W / 2, H * 0.7 + s * 0.06, s * 0.024, "center", 600);
+    text(isTouch ? "tieni premuto a sinistra o a destra per girare · tocca il titolo per cambiare livello" : "← → o A D per girare · ↑ ↓ cambia livello · M audio", W / 2, H * 0.7 + s * 0.06, s * 0.024, "center", 600);
   }
 }
 const MEDAL = ["#f5c542", "#c9d1d9", "#d08a4a"];

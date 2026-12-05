@@ -9,9 +9,6 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;800&display=swap" rel="stylesheet" />
     <style>
-      :root {
-        --pad-h: calc(clamp(96px, 17vh, 140px) + env(safe-area-inset-bottom));
-      }
       html,
       body {
         margin: 0;
@@ -28,49 +25,14 @@
         width: 100vw;
         height: 100vh;
       }
-      body.has-pad canvas {
-        height: calc(100vh - var(--pad-h));
-      }
-      .pad {
-        display: none;
-        position: fixed;
-        left: 0;
-        right: 0;
-        bottom: 0;
-        height: var(--pad-h);
-        box-sizing: border-box;
-        padding: 12px max(12px, env(safe-area-inset-right)) calc(12px + env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
-        gap: 12px;
-        grid-template-columns: 1fr 1fr;
-        background: #0b0b12;
-        border-top: 2px solid #ffffff22;
-      }
-      body.has-pad .pad {
-        display: grid;
-      }
-      .pad button {
-        border: 0;
-        border-radius: 22px;
-        background: #ffffff14;
-        color: #fff;
-        font: 800 42px "Bricolage Grotesque", sans-serif;
-        touch-action: none;
-        -webkit-tap-highlight-color: transparent;
-      }
-      .pad button.on {
-        background: #ffffff40;
-      }
       .nick {
         position: fixed;
         left: 50%;
-        bottom: 20px;
+        bottom: calc(20px + env(safe-area-inset-bottom));
         transform: translateX(-50%);
         display: flex;
         gap: 8px;
         align-items: center;
-      }
-      body.has-pad .nick {
-        bottom: calc(var(--pad-h) + 10px);
       }
       .nick[hidden] {
         display: none;
@@ -116,10 +78,6 @@
       <input name="nick" maxlength="16" placeholder="il tuo nick" aria-label="nick" enterkeyhint="done" />
       <button type="submit">ok</button>
     </form>
-    <div class="pad" id="pad">
-      <button id="bl" aria-label="sinistra">◀</button>
-      <button id="br" aria-label="destra">▶</button>
-    </div>
     <script src="main.js"></script>
   </body>
 </html>
