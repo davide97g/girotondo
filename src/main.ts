@@ -183,11 +183,24 @@ addEventListener("keydown", (e) => {
   if (e.key === "m") toggleMute();
 });
 addEventListener("keyup", (e) => keys.delete(e.key));
+// schermo intero alla partenza (dentro il gesto). iPhone non ha la Fullscreen API per le pagine:
+// lì serve "Aggiungi alla schermata Home" (meta apple-mobile-web-app-capable).
+function goFullscreen() {
+  const d = document as Document & { webkitFullscreenElement?: Element };
+  if (d.fullscreenElement || d.webkitFullscreenElement) return;
+  const el = document.documentElement as HTMLElement & { webkitRequestFullscreen?: () => void };
+  try {
+    if (el.requestFullscreen) el.requestFullscreen({ navigationUI: "hide" }).catch(() => {});
+    else el.webkitRequestFullscreen?.();
+  } catch {
+    /* non supportato */
+  }
+}
 function action() {
   audioInit();
   if (state === "menu" || (state === "dead" && deadT > 0.4)) {
     if (nickInput.value.trim() !== (player().nick || "")) setNick(nickInput.value);
-    reset(); state = "play"; showNick(false);
+    reset(); state = "play"; showNick(false); goFullscreen();
   }
 }
 function dirInput() {
