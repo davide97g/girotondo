@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="it">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b0b12" />
+    <title>Girotondo</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;800&display=swap" rel="stylesheet" />
+    <style>
+      :root {
+        --pad-h: calc(clamp(96px, 17vh, 140px) + env(safe-area-inset-bottom));
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #0b0b12;
+        overflow: hidden;
+        touch-action: none;
+        -webkit-user-select: none;
+        user-select: none;
+        font-family: "Bricolage Grotesque", system-ui, sans-serif;
+      }
+      canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+      }
+      body.has-pad canvas {
+        height: calc(100vh - var(--pad-h));
+      }
+      .pad {
+        display: none;
+        position: fixed;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        height: var(--pad-h);
+        box-sizing: border-box;
+        padding: 12px max(12px, env(safe-area-inset-right)) calc(12px + env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+        gap: 12px;
+        grid-template-columns: 1fr 1fr;
+        background: #0b0b12;
+        border-top: 2px solid #ffffff22;
+      }
+      body.has-pad .pad {
+        display: grid;
+      }
+      .pad button {
+        border: 0;
+        border-radius: 22px;
+        background: #ffffff14;
+        color: #fff;
+        font: 800 42px "Bricolage Grotesque", sans-serif;
+        touch-action: none;
+        -webkit-tap-highlight-color: transparent;
+      }
+      .pad button.on {
+        background: #ffffff40;
+      }
+      .nick {
+        position: fixed;
+        left: 50%;
+        bottom: 20px;
+        transform: translateX(-50%);
+        display: flex;
+        gap: 8px;
+        align-items: center;
+      }
+      body.has-pad .nick {
+        bottom: calc(var(--pad-h) + 10px);
+      }
+      .nick[hidden] {
+        display: none;
+      }
+      .nick input,
+      .nick button {
+        font: 600 16px "Bricolage Grotesque", sans-serif;
+        border: 2px solid #ffffff40;
+        border-radius: 12px;
+        background: #0008;
+        color: #fff;
+        padding: 8px 12px;
+      }
+      .nick input {
+        width: 160px;
+      }
+      .nick input:focus {
+        outline: none;
+        border-color: #fff;
+      }
+      .nick button {
+        cursor: pointer;
+      }
+      #mute {
+        position: fixed;
+        top: max(10px, env(safe-area-inset-top));
+        right: max(10px, env(safe-area-inset-right));
+        width: 40px;
+        height: 40px;
+        border: 0;
+        border-radius: 12px;
+        background: #ffffff18;
+        color: #fff;
+        font-size: 18px;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="c"></canvas>
+    <button id="mute" aria-label="audio">♪</button>
+    <form class="nick" id="nick" hidden autocomplete="off">
+      <input name="nick" maxlength="16" placeholder="il tuo nick" aria-label="nick" enterkeyhint="done" />
+      <button type="submit">ok</button>
+    </form>
+    <div class="pad" id="pad">
+      <button id="bl" aria-label="sinistra">◀</button>
+      <button id="br" aria-label="destra">▶</button>
+    </div>
+    <script src="main.js"></script>
+  </body>
+</html>

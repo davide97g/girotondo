@@ -1,0 +1,485 @@
+// Girotondo — arena polare che gira: una pallina orbita al centro, anelli spezzati arrivano da fuori.
+// Sinistra/destra (frecce, A/D, metà schermo o pad sui telefoni). Sopravvivi.
+
+import { board, displayName, player, setNick, submit, type Board } from "./scores";
+
+const cv = document.getElementById("c") as HTMLCanvasElement;
+const ctx = cv.getContext("2d")!;
+const TAU = Math.PI * 2;
+
+const hasPad = matchMedia("(pointer: coarse)").matches || location.search.includes("touch");
+if (hasPad) document.body.classList.add("has-pad");
+
+let W = 0, H = 0, DPR = 1;
+function resize() {
+  DPR = Math.min(2, devicePixelRatio || 1);
+  W = cv.clientWidth; H = cv.clientHeight;
+  cv.width = W * DPR; cv.height = H * DPR;
+}
+addEventListener("resize", resize);
+resize();
+
+// ---------- livelli ----------
+type Level = { name: string; sides: number; speed: number; spin: number; gap: number; hues: [number, number] };
+const LEVELS: Level[] = [
+  { name: "GIROTONDO", sides: 6, speed: 1.0, spin: 1.2, gap: 0.62, hues: [330, 280] },
+  { name: "CASCA IL MONDO", sides: 6, speed: 1.2, spin: 1.7, gap: 0.55, hues: [190, 230] },
+  { name: "CASCA LA TERRA", sides: 5, speed: 1.4, spin: 2.2, gap: 0.5, hues: [40, 10] },
+  { name: "TUTTI GIÙ PER TERRA", sides: 6, speed: 1.65, spin: 2.8, gap: 0.46, hues: [120, 160] },
+];
+const STAGES = [
+  { t: 0, label: "PUNTO" },
+  { t: 10, label: "LINEA" },
+  { t: 20, label: "TRIANGOLO" },
+  { t: 30, label: "QUADRATO" },
+  { t: 45, label: "PENTAGONO" },
+  { t: 60, label: "ESAGONO" },
+];
+
+// ---------- audio (sintetizzato) ----------
+let ac: AudioContext | null = null;
+let master: GainNode | null = null;
+let muted = localStorage.getItem("giro.mute") === "1";
+let nextBeat = 0, beatN = 0;
+function audioInit() {
+  if (!ac) {
+    // @ts-ignore iOS
+    if (navigator.audioSession) navigator.audioSession.type = "playback";
+    ac = new AudioContext();
+    master = ac.createGain();
+    master.gain.value = muted ? 0 : 0.5;
+    master.connect(ac.destination);
+    const b = ac.createBuffer(1, 1, 22050), s = ac.createBufferSource();
+    s.buffer = b; s.connect(ac.destination); s.start();
+  }
+  if (ac.state !== "running") ac.resume();
+}
+function tone(f: number, t: number, d: number, type: OscillatorType, v: number, slide = 0) {
+  if (!ac || !master) return;
+  const o = ac.createOscillator(), g = ac.createGain();
+  o.type = type; o.frequency.setValueAtTime(f, t);
+  if (slide) o.frequency.exponentialRampToValueAtTime(slide, t + d);
+  g.gain.setValueAtTime(v, t); g.gain.exponentialRampToValueAtTime(0.0001, t + d);
+  o.connect(g).connect(master); o.start(t); o.stop(t + d + 0.02);
+}
+function noise(t: number, d: number, v: number) {
+  if (!ac || !master) return;
+  const n = ac.createBuffer(1, ac.sampleRate * d, ac.sampleRate), data = n.getChannelData(0);
+  for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+  const s = ac.createBufferSource(), g = ac.createGain(), f = ac.createBiquadFilter();
+  f.type = "highpass"; f.frequency.value = 6000;
+  s.buffer = n; g.gain.setValueAtTime(v, t); g.gain.exponentialRampToValueAtTime(0.0001, t + d);
+  s.connect(f).connect(g).connect(master); s.start(t);
+}
+const BASS = [55, 55, 65.4, 49, 55, 55, 73.4, 61.7];
+const ARP = [440, 523, 659, 784, 659, 523, 587, 698];
+function music(bpm: number) {
+  if (!ac) return;
+  const step = 60 / bpm / 2;
+  if (nextBeat < ac.currentTime) nextBeat = ac.currentTime + 0.05;
+  while (nextBeat < ac.currentTime + 0.15) {
+    const t = nextBeat, i = beatN % 16;
+    if (i % 4 === 0) tone(120, t, 0.25, "sine", 0.9, 40);
+    if (i % 2 === 1) noise(t, 0.05, 0.15);
+    if (i % 8 === 4) noise(t, 0.18, 0.3);
+    tone(BASS[(beatN >> 2) % 8] * (i % 2 ? 2 : 1), t, step * 0.9, "sawtooth", 0.12);
+    if (beatN >= 32) tone(ARP[(beatN * 3) % 8], t, step * 0.7, "square", 0.04);
+    if (i % 4 === 0) pulse = 1;
+    nextBeat += step; beatN++;
+  }
+}
+const sfxDie = () => ac && (tone(300, ac.currentTime, 0.7, "sawtooth", 0.4, 40), noise(ac.currentTime, 0.5, 0.4));
+const sfxStage = () => ac && [0, 0.08, 0.16].forEach((d, i) => tone(660 * (1 + i * 0.26), ac!.currentTime + d, 0.2, "triangle", 0.25));
+
+// ---------- stato ----------
+type Wall = { r: number; side: number; th: number };
+let state: "menu" | "play" | "dead" = "menu";
+let lvl = 0;
+let t = 0, deadT = 0;
+let walls: Wall[] = [];
+let ang = 0;              // angolo del giocatore
+let rot = 0, rotDir = 1;  // rotazione del mondo
+let spawnR = 0, pulse = 0, flip = 0, stageIdx = 0, flash = 0, zoomKick = 0;
+let sides = 6, sidesF = 6;
+const best: number[] = JSON.parse(localStorage.getItem("giro.best") || "[0,0,0,0]");
+
+const PLAYER_R = 0.17;   // in unità di raggio
+const CORE_R = 0.12;
+
+function reset() {
+  const L = LEVELS[lvl];
+  walls = []; t = 0; ang = -Math.PI / 2; rot = 0; rotDir = 1;
+  sides = sidesF = L.sides; spawnR = 1.2; stageIdx = 0; flip = 4 + Math.random() * 4;
+  beatN = 0;
+}
+
+// pattern: lista di (side offset, distanza) — un anello con buchi
+function spawnPattern() {
+  const L = LEVELS[lvl], n = sides;
+  const kind = Math.floor(Math.random() * (t > 15 ? 5 : 3));
+  const base = Math.floor(Math.random() * n);
+  const th = 0.05;
+  let r = spawnR;
+  const ring = (holes: number[]) => {
+    for (let s = 0; s < n; s++) if (!holes.includes((s - base + n * 9) % n)) walls.push({ r, side: s, th });
+  };
+  if (kind === 0) { ring([0]); spawnR += L.gap; }
+  else if (kind === 1) { ring([0, Math.floor(n / 2)]); spawnR += L.gap; }
+  else if (kind === 2) { // alternati
+    for (let k = 0; k < 3; k++) {
+      for (let s = k % 2; s < n; s += 2) walls.push({ r, side: (s + base) % n, th });
+      r += L.gap * 0.55;
+    }
+    spawnR = r + L.gap * 0.4;
+  } else if (kind === 3) { // spirale
+    for (let k = 0; k < n + 2; k++) { walls.push({ r, side: (base + k) % n, th: 0.12 }); r += 0.11; }
+    spawnR = r + L.gap * 0.6;
+  } else { // tunnel a zig-zag
+    for (let k = 0; k < 4; k++) {
+      ring([k % 2 ? 0 : Math.floor(n / 2), (k % 2 ? 0 : Math.floor(n / 2)) + 1]);
+      r += L.gap * 0.7;
+    }
+    spawnR = r + L.gap * 0.3;
+  }
+}
+
+// ---------- nick + classifica ----------
+// Punteggio in classifica: somma dei record dei 4 livelli, in centesimi (premia chi li gioca tutti).
+const nickForm = document.getElementById("nick") as HTMLFormElement;
+const nickInput = nickForm.querySelector("input")!;
+nickInput.value = player().nick || "";
+nickForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  setNick(nickInput.value);
+  nickInput.blur();
+  refreshBoard();
+});
+nickForm.addEventListener("pointerdown", (e) => e.stopPropagation());
+const typing = () => document.activeElement === nickInput;
+let lb: Board | null = null;
+let lbRank: number | null = null;
+const total = () => Math.round(best.reduce((a, b) => a + b, 0) * 100);
+async function refreshBoard() { lb = await board(10); }
+refreshBoard();
+function showNick(on: boolean) {
+  if (!on && typing()) nickInput.blur();
+  nickForm.hidden = !on;
+}
+
+// ---------- input ----------
+const keys = new Set<string>();
+let touchDir = 0;
+addEventListener("keydown", (e) => {
+  if (typing()) return;
+  keys.add(e.key);
+  if (e.key === " " || e.key === "Enter") action();
+  if (state !== "play" && (e.key === "ArrowUp" || e.key === "w")) lvl = (lvl + 1) % LEVELS.length;
+  if (state !== "play" && (e.key === "ArrowDown" || e.key === "s")) lvl = (lvl + LEVELS.length - 1) % LEVELS.length;
+  if (e.key === "Escape" && state === "play") { state = "menu"; showNick(true); }
+  if (e.key === "m") toggleMute();
+});
+addEventListener("keyup", (e) => keys.delete(e.key));
+function action() {
+  audioInit();
+  if (state === "menu" || (state === "dead" && deadT > 0.4)) {
+    if (nickInput.value.trim() !== (player().nick || "")) setNick(nickInput.value);
+    reset(); state = "play"; showNick(false);
+  }
+}
+function dirInput() {
+  let d = touchDir;
+  if (keys.has("ArrowLeft") || keys.has("a") || keys.has("A")) d -= 1;
+  if (keys.has("ArrowRight") || keys.has("d") || keys.has("D")) d += 1;
+  return Math.sign(d);
+}
+// pad sui telefoni
+function bindBtn(id: string, d: number) {
+  const b = document.getElementById(id)!;
+  const on = (e: PointerEvent) => { e.preventDefault(); b.setPointerCapture(e.pointerId); b.classList.add("on"); touchDir = d; action(); };
+  const off = () => { b.classList.remove("on"); if (touchDir === d) touchDir = 0; };
+  b.addEventListener("pointerdown", on);
+  b.addEventListener("pointerup", off);
+  b.addEventListener("pointercancel", off);
+}
+bindBtn("bl", -1); bindBtn("br", 1);
+// desktop: metà schermo col mouse; menu: tap su frecce in alto cambia livello
+cv.addEventListener("pointerdown", (e) => {
+  audioInit();
+  if (state !== "play") {
+    if (e.offsetY < H * 0.25) { lvl = (lvl + (e.offsetX > W / 2 ? 1 : LEVELS.length - 1)) % LEVELS.length; return; }
+    action(); return;
+  }
+  if (hasPad) return;
+  cv.setPointerCapture(e.pointerId);
+  touchDir = e.offsetX < W / 2 ? -1 : 1;
+});
+cv.addEventListener("pointerup", () => { if (!hasPad) touchDir = 0; });
+function toggleMute() {
+  muted = !muted; localStorage.setItem("giro.mute", muted ? "1" : "0");
+  if (master) master.gain.value = muted ? 0 : 0.5;
+  muteBtn.textContent = muted ? "×" : "♪";
+}
+const muteBtn = document.getElementById("mute")!;
+muteBtn.textContent = muted ? "×" : "♪";
+muteBtn.addEventListener("pointerdown", (e) => { e.stopPropagation(); audioInit(); toggleMute(); });
+
+// ---------- geometria ----------
+const sideAng = (i: number, n: number) => (i / n) * TAU;
+function sideOf(a: number, n: number) {
+  const x = ((a % TAU) + TAU) % TAU;
+  return Math.floor(x / (TAU / n)) % n;
+}
+
+// ---------- update ----------
+function update(dt: number) {
+  pulse = Math.max(0, pulse - dt * 4);
+  flash = Math.max(0, flash - dt * 2);
+  zoomKick = Math.max(0, zoomKick - dt * 3);
+  sidesF += (sides - sidesF) * Math.min(1, dt * 6);
+  const L = LEVELS[lvl];
+
+  if (state === "play") {
+    t += dt;
+    const ramp = 1 + Math.min(t / 90, 0.6);
+    // stadi
+    while (stageIdx + 1 < STAGES.length && t >= STAGES[stageIdx + 1].t) { stageIdx++; flash = 1; zoomKick = 1; sfxStage(); }
+    // cambio di poligono ogni tanto
+    if (t > 20 && Math.random() < dt * 0.04) { sides = sides === 6 ? (Math.random() < 0.5 ? 5 : 4) : 6; walls = []; spawnR = 1.1; zoomKick = 1; }
+    // rotazione con inversioni
+    flip -= dt;
+    if (flip < 0) { rotDir *= -1; flip = 3 + Math.random() * 5; zoomKick = 0.5; }
+    rot += rotDir * L.spin * ramp * dt * (0.8 + 0.4 * Math.sin(t * 0.7));
+    // giocatore
+    const d = dirInput();
+    const prev = ang;
+    ang += d * 9.5 * dt;
+    // muri
+    const v = 0.55 * L.speed * ramp;
+    spawnR -= v * dt;
+    for (const w of walls) w.r -= v * dt;
+    walls = walls.filter((w) => w.r + w.th > CORE_R);
+    while (spawnR < 1.6) spawnPattern();
+    // collisione: muro dove sta il giocatore (coordinate mondo = ang - rot)
+    const n = sides;
+    const pr = PLAYER_R;
+    const mySide = sideOf(ang - rot, n);
+    for (const w of walls) {
+      if (w.side >= n) continue;
+      if (pr > w.r - 0.008 && pr < w.r + w.th + 0.01) {
+        if (w.side === mySide) {
+          // urto laterale: torna indietro invece di morire, se prima eri fuori
+          const prevSide = sideOf(prev - rot, n);
+          if (prevSide !== mySide) { ang = prev; continue; }
+          die(); return;
+        }
+      }
+    }
+    music(140 + lvl * 12 + Math.min(t, 60) * 0.3);
+  } else {
+    rot += dt * 0.25;
+    if (state === "dead") deadT += dt;
+  }
+}
+function die() {
+  state = "dead"; deadT = 0; flash = 1; sfxDie();
+  if (t > best[lvl]) { best[lvl] = t; localStorage.setItem("giro.best", JSON.stringify(best)); }
+  lbRank = null;
+  showNick(true);
+  submit(total(), lvl + 1, Math.round(t * 100)).then((r) => { lbRank = r; refreshBoard(); });
+}
+
+// ---------- draw ----------
+function poly(cx: number, cy: number, r: number, n: number, a0: number) {
+  ctx.beginPath();
+  for (let i = 0; i <= Math.ceil(n); i++) {
+    const a = a0 + sideAng(i, n);
+    i ? ctx.lineTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r) : ctx.moveTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
+  }
+  ctx.closePath();
+}
+function draw() {
+  const L = LEVELS[lvl];
+  const hue = L.hues[0] + (L.hues[1] - L.hues[0]) * (0.5 + 0.5 * Math.sin(t * 0.5)) + stageIdx * 12;
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  const R = Math.hypot(W, H) * 0.62;
+  const cx = W / 2, cy = H / 2 + (state === "menu" ? H * 0.06 : 0);
+  // camera: inclinazione "3D" + zoom col beat
+  const scale = Math.min(W, H) * (0.9 + pulse * 0.04 + zoomKick * 0.08);
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(1, 0.82 + 0.08 * Math.sin(t * 0.9));
+  ctx.rotate(rot);
+  const n = sidesF;
+  // spicchi di sfondo
+  const dark = `hsl(${hue},45%,9%)`, dark2 = `hsl(${hue},45%,14%)`;
+  ctx.fillStyle = dark; ctx.fillRect(-R * 2, -R * 2, R * 4, R * 4);
+  for (let i = 0; i < Math.ceil(n); i++) {
+    ctx.fillStyle = i % 2 ? dark : dark2;
+    ctx.beginPath(); ctx.moveTo(0, 0);
+    ctx.lineTo(Math.cos(sideAng(i, n)) * R * 2, Math.sin(sideAng(i, n)) * R * 2);
+    ctx.lineTo(Math.cos(sideAng(i + 1, n)) * R * 2, Math.sin(sideAng(i + 1, n)) * R * 2);
+    ctx.fill();
+  }
+  // muri (trapezi)
+  const wallCol = `hsl(${hue},90%,${62 + pulse * 15}%)`;
+  ctx.fillStyle = wallCol;
+  ctx.shadowColor = wallCol; ctx.shadowBlur = 14;
+  for (const w of walls) {
+    if (w.side >= Math.ceil(n)) continue;
+    const r0 = Math.max(CORE_R, w.r) * scale, r1 = (w.r + w.th) * scale;
+    if (r1 <= r0) continue;
+    const a0 = sideAng(w.side, n), a1 = sideAng(w.side + 1, n);
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a0) * r0, Math.sin(a0) * r0);
+    ctx.lineTo(Math.cos(a1) * r0, Math.sin(a1) * r0);
+    ctx.lineTo(Math.cos(a1) * r1, Math.sin(a1) * r1);
+    ctx.lineTo(Math.cos(a0) * r1, Math.sin(a0) * r1);
+    ctx.fill();
+  }
+  ctx.shadowBlur = 0;
+  // nucleo
+  poly(0, 0, CORE_R * scale * (1 + pulse * 0.15), n, 0);
+  ctx.fillStyle = dark; ctx.fill();
+  ctx.lineWidth = 4; ctx.strokeStyle = wallCol; ctx.stroke();
+  ctx.restore();
+  // giocatore: pallina con scia (spazio schermo, compensa l'inclinazione)
+  if (state !== "menu") {
+    ctx.save(); ctx.translate(cx, cy); ctx.scale(1, 0.82 + 0.08 * Math.sin(t * 0.9));
+    const pr = PLAYER_R * scale;
+    const px = Math.cos(ang) * pr, py = Math.sin(ang) * pr;
+    ctx.fillStyle = state === "dead" ? "#fff" : `hsl(${hue + 180},100%,85%)`;
+    ctx.beginPath(); ctx.arc(px, py, Math.max(4, scale * 0.012), 0, TAU); ctx.fill();
+    ctx.restore();
+  }
+  // flash
+  if (flash > 0) { ctx.fillStyle = `rgba(255,255,255,${flash * 0.35})`; ctx.fillRect(0, 0, W, H); }
+  hud(hue);
+}
+function text(s: string, x: number, y: number, size: number, align: CanvasTextAlign = "center", w = 800) {
+  ctx.font = `${w} ${size}px "Bricolage Grotesque", system-ui, sans-serif`;
+  ctx.textAlign = align; ctx.fillText(s, x, y);
+}
+function hud(hue: number) {
+  ctx.textBaseline = "top";
+  const s = Math.min(W, H);
+  if (state === "play" || state === "dead") {
+    ctx.fillStyle = "#000a"; ctx.fillRect(0, 0, W, 58);
+    ctx.fillStyle = "#fff";
+    text(STAGES[stageIdx].label, 14, 12, 26, "left");
+    text(t.toFixed(2), W - 64, 10, 32, "right");
+    ctx.fillStyle = "#fff8";
+    text(`record ${best[lvl].toFixed(2)}`, W - 64, 42, 12, "right", 600);
+  }
+  if (state === "dead") {
+    ctx.fillStyle = "#000c"; ctx.fillRect(0, 58, W, H - 58);
+    let y = 58 + s * 0.04;
+    ctx.fillStyle = `hsl(${hue},90%,70%)`;
+    text("TUTTI GIÙ!", W / 2, y, s * 0.08); y += s * 0.095;
+    ctx.fillStyle = "#fff";
+    text(`${t.toFixed(2)} s${t >= best[lvl] && t > 0 ? " · nuovo record" : ""}`, W / 2, y, s * 0.04, "center", 600); y += s * 0.055;
+    ctx.fillStyle = "#fffa";
+    text(`in classifica: ${(total() / 100).toFixed(2)} s (somma dei record dei 4 livelli)`, W / 2, y, s * 0.026, "center", 600); y += s * 0.06;
+    y = podium(hue, y, Math.min(W * 0.9, 460));
+    ctx.fillStyle = "#fffa";
+    text(hasPad ? "tocca ◀ ▶ per riprovare" : "spazio per riprovare · esc per il menu", W / 2, Math.min(y + s * 0.02, H * 0.78), s * 0.028, "center", 600);
+  }
+  if (state === "menu") {
+    const L = LEVELS[lvl];
+    ctx.fillStyle = "#fff";
+    text("GIROTONDO", W / 2, H * 0.05, s * 0.1);
+    ctx.fillStyle = `hsl(${hue},90%,72%)`;
+    text(`◀  ${L.name}  ▶`, W / 2, H * 0.05 + s * 0.12, s * 0.042);
+    ctx.fillStyle = "#fffb";
+    text(`livello ${lvl + 1}/${LEVELS.length} · record ${best[lvl].toFixed(2)} s`, W / 2, H * 0.05 + s * 0.175, s * 0.028, "center", 600);
+    miniBoard(hue, H * 0.05 + s * 0.24, Math.min(W * 0.86, 360));
+    ctx.fillStyle = "#fff";
+    text(hasPad ? "tocca ◀ ▶ per giocare" : "SPAZIO per giocare", W / 2, H * 0.7, s * 0.042);
+    ctx.fillStyle = "#fff9";
+    text(hasPad ? "◀ ▶ per girare · tocca il titolo per cambiare livello" : "← → o A D per girare · ↑ ↓ cambia livello · M audio", W / 2, H * 0.7 + s * 0.06, s * 0.024, "center", 600);
+  }
+}
+const MEDAL = ["#f5c542", "#c9d1d9", "#d08a4a"];
+const trunc = (n: string, max: number) => {
+  if (ctx.measureText(n).width <= max) return n;
+  while (n.length > 1 && ctx.measureText(n + "…").width > max) n = n.slice(0, -1);
+  return n + "…";
+};
+const secs = (c: number) => (c / 100).toFixed(2);
+function row(r: { rank: number; tag: string; name: string | null; score: number; me?: boolean }, x: number, y: number, w: number, h: number, hue: number) {
+  if (r.me) { ctx.fillStyle = `hsla(${hue},90%,60%,0.3)`; ctx.fillRect(x, y, w, h); }
+  ctx.fillStyle = r.rank <= 3 ? MEDAL[r.rank - 1] : "#fffb";
+  const fs = h * 0.6;
+  text(`${r.rank}°`, x + 8, y + h * 0.2, fs, "left");
+  ctx.fillStyle = "#fff";
+  ctx.font = `600 ${fs}px "Bricolage Grotesque", system-ui, sans-serif`;
+  const name = trunc(displayName(r), w * 0.5);
+  text(name, x + fs * 2.4, y + h * 0.2, fs, "left", 600);
+  if (r.me) {
+    const nx = x + fs * 2.4 + ctx.measureText(name).width + 8;
+    ctx.fillStyle = `hsl(${hue},90%,70%)`;
+    ctx.fillRect(nx, y + h * 0.2, fs * 1.6, fs * 1.05);
+    ctx.fillStyle = "#000";
+    text("TU", nx + fs * 0.8, y + h * 0.22, fs * 0.8, "center");
+  }
+  ctx.fillStyle = "#fff";
+  text(secs(r.score), x + w - 8, y + h * 0.2, fs, "right");
+}
+function miniBoard(hue: number, y: number, w: number) {
+  if (!lb || !lb.rows.length) return;
+  const x = (W - w) / 2, h = Math.max(20, Math.min(W, H) * 0.04);
+  const rows = lb.rows.slice(0, 5);
+  ctx.fillStyle = "#000a"; ctx.fillRect(x - 6, y - 6, w + 12, rows.length * h + 12);
+  rows.forEach((r, i) => row(r, x, y + i * h, w, h, hue));
+}
+function podium(hue: number, y: number, w: number) {
+  if (!lb) { ctx.fillStyle = "#fff8"; text("classifica non raggiungibile", W / 2, y, 14, "center", 600); return y + 30; }
+  const x = (W - w) / 2, s = Math.min(W, H);
+  const top = lb.rows.slice(0, 3);
+  const colW = w / 3, baseY = y + s * 0.2;
+  const order = [1, 0, 2], heights = [s * 0.09, s * 0.06, s * 0.04];
+  for (const i of order) {
+    const r = top[i];
+    if (!r) continue;
+    const cx = x + colW * (i === 1 ? 0 : i === 0 ? 1 : 2) + colW / 2;
+    const ph = heights[i];
+    ctx.fillStyle = MEDAL[i];
+    ctx.fillRect(cx - colW * 0.42, baseY - ph, colW * 0.84, ph);
+    ctx.fillStyle = "#000";
+    text(`${i + 1}`, cx, baseY - ph + 4, ph * 0.6);
+    ctx.fillStyle = r.me ? `hsl(${hue},90%,72%)` : "#fff";
+    const fs = Math.max(12, s * 0.026);
+    ctx.font = `600 ${fs}px "Bricolage Grotesque", system-ui, sans-serif`;
+    text(trunc(displayName(r) + (r.me ? " · TU" : ""), colW * 0.95), cx, baseY - ph - fs * 2.5, fs, "center", 600);
+    text(secs(r.score), cx, baseY - ph - fs * 1.3, fs, "center", 800);
+    if (i === 0) { ctx.fillStyle = MEDAL[0]; text("♛", cx, baseY - ph - fs * 4.2, fs * 1.4); }
+  }
+  let yy = baseY + 10;
+  const h = Math.max(20, s * 0.038);
+  const rest = lb.rows.slice(3, 6);
+  rest.forEach((r) => { row(r, x, yy, w, h, hue); yy += h; });
+  const me = lb.me;
+  if (me && me.rank && me.rank > 6) {
+    ctx.fillStyle = "#fff8"; text("···", W / 2, yy, h * 0.6); yy += h * 0.8;
+    row({ rank: me.rank, tag: me.tag, name: me.name, score: me.score, me: true }, x, yy, w, h, hue); yy += h;
+  }
+  if (me && me.rank) {
+    const above = lb.rows.find((r) => r.rank === me.rank! - 1);
+    ctx.fillStyle = "#fffc";
+    const msg = me.rank === 1 ? "Sei in testa!" : above ? `+${secs(above.score - me.score + 1)} s e superi "${displayName(above)}" (${above.rank}°)` : "";
+    if (msg) { text(msg, W / 2, yy + 6, Math.max(12, s * 0.026), "center", 600); yy += h; }
+  }
+  return yy + 6;
+}
+
+// ---------- loop ----------
+let last = performance.now();
+function frame(now: number) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  update(dt);
+  draw();
+  requestAnimationFrame(frame);
+}
+reset();
+showNick(true);
+requestAnimationFrame(frame);
