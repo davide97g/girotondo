@@ -97,7 +97,7 @@ let state: "menu" | "play" | "dead" = "menu";
 let lvl = 0;
 let t = 0, deadT = 0;
 let walls: Wall[] = [];
-let ang = 0;              // angolo del giocatore
+let ang = 0;              // angolo del giocatore, nel riferimento dell'arena: gira con lei, si sposta solo coi comandi
 let rot = 0, rotDir = 1;  // rotazione del mondo
 let spawnR = 0, pulse = 0, flip = 0, stageIdx = 0, flash = 0, zoomKick = 0;
 let sides = 6, sidesF = 6;
@@ -169,6 +169,11 @@ function showNick(on: boolean) {
 // ---------- input ----------
 const keys = new Set<string>();
 let touchDir = 0;
+const held = new Map<number, number>(); // pointerId -> direzione, per i bottoni del pad
+const syncPad = () => { let d = 0; for (const v of held.values()) d += v; touchDir = Math.sign(d); };
+function releaseAll() { keys.clear(); held.clear(); touchDir = 0; document.querySelectorAll(".pad button").forEach((b) => b.classList.remove("on")); }
+addEventListener("blur", releaseAll);
+document.addEventListener("visibilitychange", () => document.hidden && releaseAll());
 addEventListener("keydown", (e) => {
   if (typing()) return;
   keys.add(e.key);
@@ -195,11 +200,14 @@ function dirInput() {
 // pad sui telefoni
 function bindBtn(id: string, d: number) {
   const b = document.getElementById(id)!;
-  const on = (e: PointerEvent) => { e.preventDefault(); b.setPointerCapture(e.pointerId); b.classList.add("on"); touchDir = d; action(); };
-  const off = () => { b.classList.remove("on"); if (touchDir === d) touchDir = 0; };
+  const on = (e: PointerEvent) => { e.preventDefault(); b.setPointerCapture(e.pointerId); b.classList.add("on"); held.set(e.pointerId, d); syncPad(); action(); };
+  const off = (e: PointerEvent) => {
+    held.delete(e.pointerId); syncPad();
+    if (![...held.values()].includes(d)) b.classList.remove("on");
+  };
   b.addEventListener("pointerdown", on);
-  b.addEventListener("pointerup", off);
-  b.addEventListener("pointercancel", off);
+  for (const ev of ["pointerup", "pointercancel", "lostpointercapture"] as const) b.addEventListener(ev, off);
+  b.addEventListener("contextmenu", (e) => e.preventDefault());
 }
 bindBtn("bl", -1); bindBtn("br", 1);
 // desktop: metà schermo col mouse; menu: tap su frecce in alto cambia livello
@@ -213,7 +221,7 @@ cv.addEventListener("pointerdown", (e) => {
   cv.setPointerCapture(e.pointerId);
   touchDir = e.offsetX < W / 2 ? -1 : 1;
 });
-cv.addEventListener("pointerup", () => { if (!hasPad) touchDir = 0; });
+for (const ev of ["pointerup", "pointercancel", "lostpointercapture"] as const) cv.addEventListener(ev, () => { if (!hasPad) touchDir = 0; });
 function toggleMute() {
   muted = !muted; localStorage.setItem("giro.mute", muted ? "1" : "0");
   if (master) master.gain.value = muted ? 0 : 0.5;
@@ -259,16 +267,16 @@ function update(dt: number) {
     for (const w of walls) w.r -= v * dt;
     walls = walls.filter((w) => w.r + w.th > CORE_R);
     while (spawnR < 1.6) spawnPattern();
-    // collisione: muro dove sta il giocatore (coordinate mondo = ang - rot)
+    // collisione: muro sul lato dove sta il giocatore
     const n = sides;
     const pr = PLAYER_R;
-    const mySide = sideOf(ang - rot, n);
+    const mySide = sideOf(ang, n);
     for (const w of walls) {
       if (w.side >= n) continue;
       if (pr > w.r - 0.008 && pr < w.r + w.th + 0.01) {
         if (w.side === mySide) {
           // urto laterale: torna indietro invece di morire, se prima eri fuori
-          const prevSide = sideOf(prev - rot, n);
+          const prevSide = sideOf(prev, n);
           if (prevSide !== mySide) { ang = prev; continue; }
           die(); return;
         }
@@ -341,16 +349,24 @@ function draw() {
   poly(0, 0, CORE_R * scale * (1 + pulse * 0.15), n, 0);
   ctx.fillStyle = dark; ctx.fill();
   ctx.lineWidth = 4; ctx.strokeStyle = wallCol; ctx.stroke();
-  ctx.restore();
-  // giocatore: pallina con scia (spazio schermo, compensa l'inclinazione)
+  // giocatore: freccia che punta verso l'esterno, ferma rispetto all'arena
   if (state !== "menu") {
-    ctx.save(); ctx.translate(cx, cy); ctx.scale(1, 0.82 + 0.08 * Math.sin(t * 0.9));
-    const pr = PLAYER_R * scale;
-    const px = Math.cos(ang) * pr, py = Math.sin(ang) * pr;
+    const pr = PLAYER_R * scale, sz = Math.max(9, scale * 0.028);
+    ctx.save();
+    ctx.rotate(ang);
+    ctx.translate(pr, 0);
+    ctx.beginPath();
+    ctx.moveTo(sz, 0);
+    ctx.lineTo(-sz * 0.6, -sz * 0.75);
+    ctx.lineTo(-sz * 0.25, 0);
+    ctx.lineTo(-sz * 0.6, sz * 0.75);
+    ctx.closePath();
     ctx.fillStyle = state === "dead" ? "#fff" : `hsl(${hue + 180},100%,85%)`;
-    ctx.beginPath(); ctx.arc(px, py, Math.max(4, scale * 0.012), 0, TAU); ctx.fill();
+    ctx.shadowColor = ctx.fillStyle; ctx.shadowBlur = 10;
+    ctx.fill();
     ctx.restore();
   }
+  ctx.restore();
   // flash
   if (flash > 0) { ctx.fillStyle = `rgba(255,255,255,${flash * 0.35})`; ctx.fillRect(0, 0, W, H); }
   hud(hue);
