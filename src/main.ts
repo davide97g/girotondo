@@ -1,6 +1,7 @@
 // Girotondo — arena polare che gira: una pallina orbita al centro, anelli spezzati arrivano da fuori.
 // Sinistra/destra (frecce, A/D, o tieni premuta una metà dello schermo). Sopravvivi.
 
+import { Soundtrack } from "./soundtrack";
 import { showInstall } from "./install";
 import { board, displayName, player, setNick, submit, type Board } from "./scores";
 
@@ -36,11 +37,11 @@ const STAGES = [
   { t: 60, label: "ESAGONO" },
 ];
 
-// ---------- audio (sintetizzato) ----------
+// ---------- audio ----------
 let ac: AudioContext | null = null;
 let master: GainNode | null = null;
 let muted = localStorage.getItem("giro.mute") === "1";
-let nextBeat = 0, beatN = 0;
+const soundtrack = new Soundtrack(muted);
 function audioInit() {
   if (!ac) {
     // @ts-ignore iOS
@@ -52,7 +53,7 @@ function audioInit() {
     const b = ac.createBuffer(1, 1, 22050), s = ac.createBufferSource();
     s.buffer = b; s.connect(ac.destination); s.start();
   }
-  if (ac.state !== "running") ac.resume();
+  if (ac.state !== "running") void ac.resume().catch(() => {});
 }
 function tone(f: number, t: number, d: number, type: OscillatorType, v: number, slide = 0) {
   if (!ac || !master) return;
@@ -71,23 +72,6 @@ function noise(t: number, d: number, v: number) {
   s.buffer = n; g.gain.setValueAtTime(v, t); g.gain.exponentialRampToValueAtTime(0.0001, t + d);
   s.connect(f).connect(g).connect(master); s.start(t);
 }
-const BASS = [55, 55, 65.4, 49, 55, 55, 73.4, 61.7];
-const ARP = [440, 523, 659, 784, 659, 523, 587, 698];
-function music(bpm: number) {
-  if (!ac) return;
-  const step = 60 / bpm / 2;
-  if (nextBeat < ac.currentTime) nextBeat = ac.currentTime + 0.05;
-  while (nextBeat < ac.currentTime + 0.15) {
-    const t = nextBeat, i = beatN % 16;
-    if (i % 4 === 0) tone(120, t, 0.25, "sine", 0.9, 40);
-    if (i % 2 === 1) noise(t, 0.05, 0.15);
-    if (i % 8 === 4) noise(t, 0.18, 0.3);
-    tone(BASS[(beatN >> 2) % 8] * (i % 2 ? 2 : 1), t, step * 0.9, "sawtooth", 0.12);
-    if (beatN >= 32) tone(ARP[(beatN * 3) % 8], t, step * 0.7, "square", 0.04);
-    if (i % 4 === 0) pulse = 1;
-    nextBeat += step; beatN++;
-  }
-}
 const sfxDie = () => ac && (tone(300, ac.currentTime, 0.7, "sawtooth", 0.4, 40), noise(ac.currentTime, 0.5, 0.4));
 const sfxStage = () => ac && [0, 0.08, 0.16].forEach((d, i) => tone(660 * (1 + i * 0.26), ac!.currentTime + d, 0.2, "triangle", 0.25));
 
@@ -105,20 +89,46 @@ const best: number[] = JSON.parse(localStorage.getItem("giro.best") || "[0,0,0,0
 
 const PLAYER_R = 0.17;   // in unità di raggio
 const CORE_R = 0.12;
+const RAMP_SECONDS = 90;
+const MAX_RAMP = 0.6;
+
+// Integrale della velocità dei muri. Lo stesso modello governa arrivo e movimento.
+function travelAt(time: number, level: Level) {
+  const rampTime = Math.min(time, RAMP_SECONDS * MAX_RAMP);
+  return 0.55 * level.speed * (rampTime + rampTime ** 2 / (2 * RAMP_SECONDS)
+    + (time - rampTime) * (1 + MAX_RAMP));
+}
+
+function arrivalTime(distance: number, level: Level) {
+  const start = travelAt(t, level);
+  let lo = t, hi = t + distance / (0.55 * level.speed);
+  for (let i = 0; i < 16; i++) {
+    const mid = (lo + hi) / 2;
+    if (travelAt(mid, level) - start < distance) lo = mid;
+    else hi = mid;
+  }
+  return (lo + hi) / 2;
+}
 
 function reset() {
   const L = LEVELS[lvl];
   walls = []; t = 0; ang = -Math.PI / 2; rot = 0; rotDir = 1;
   sides = sidesF = L.sides; spawnR = 1.2; stageIdx = 0; flip = 4 + Math.random() * 4;
-  beatN = 0;
+  pulse = 0;
 }
 
 // pattern: lista di (side offset, distanza) — un anello con buchi
-function spawnPattern() {
+function spawnPattern(musicTime: number | null) {
   const L = LEVELS[lvl], n = sides;
   const kind = Math.floor(Math.random() * (t > 15 ? 5 : 3));
   const base = Math.floor(Math.random() * n);
   const th = 0.05;
+  if (musicTime !== null) {
+    // Allinea l'arrivo del primo anello del pattern, lasciando intatte le distanze interne.
+    const arrival = arrivalTime(spawnR - PLAYER_R, L);
+    const beat = soundtrack.nearestSubdivision(musicTime + arrival - t);
+    if (beat !== null) spawnR = PLAYER_R + travelAt(t + beat - musicTime, L) - travelAt(t, L);
+  }
   let r = spawnR;
   const ring = (holes: number[]) => {
     for (let s = 0; s < n; s++) if (!holes.includes((s - base + n * 9) % n)) walls.push({ r, side: s, th });
@@ -181,7 +191,7 @@ addEventListener("keydown", (e) => {
   if (e.key === " " || e.key === "Enter") action();
   if (state !== "play" && (e.key === "ArrowUp" || e.key === "w")) lvl = (lvl + 1) % LEVELS.length;
   if (state !== "play" && (e.key === "ArrowDown" || e.key === "s")) lvl = (lvl + LEVELS.length - 1) % LEVELS.length;
-  if (e.key === "Escape" && state === "play") { state = "menu"; showNick(true); }
+  if (e.key === "Escape" && state === "play") { state = "menu"; soundtrack.stop(); showNick(true); }
   if (e.key === "m") toggleMute();
 });
 addEventListener("keyup", (e) => keys.delete(e.key));
@@ -199,11 +209,11 @@ function goFullscreen() {
   }
 }
 function action() {
+  if (state !== "menu" && (state !== "dead" || deadT <= 0.4)) return false;
   audioInit();
-  if (state === "menu" || (state === "dead" && deadT > 0.4)) {
-    if (nickInput.value.trim() !== (player().nick || "")) setNick(nickInput.value);
-    reset(); state = "play"; showNick(false); goFullscreen();
-  }
+  if (nickInput.value.trim() !== (player().nick || "")) setNick(nickInput.value);
+  reset(); state = "play"; soundtrack.start(); showNick(false); goFullscreen();
+  return true;
 }
 function dirInput() {
   let d = touchDir;
@@ -218,8 +228,7 @@ cv.addEventListener("pointerdown", (e) => {
   audioInit();
   if (state !== "play") {
     if (state === "menu" && e.offsetY < H * 0.25) { lvl = (lvl + (e.offsetX > W / 2 ? 1 : LEVELS.length - 1)) % LEVELS.length; return; }
-    action();
-    if (state !== "play") return;
+    if (!action()) return;
   }
   cv.setPointerCapture(e.pointerId);
   held.set(e.pointerId, e.offsetX < W / 2 ? -1 : 1);
@@ -230,6 +239,7 @@ for (const ev of ["pointerup", "pointercancel", "lostpointercapture"] as const) 
 cv.addEventListener("contextmenu", (e) => e.preventDefault());
 function toggleMute() {
   muted = !muted; localStorage.setItem("giro.mute", muted ? "1" : "0");
+  soundtrack.setMuted(muted);
   if (master) master.gain.value = muted ? 0 : 0.5;
   muteBtn.textContent = muted ? "×" : "♪";
 }
@@ -245,7 +255,7 @@ function sideOf(a: number, n: number) {
 }
 
 // ---------- update ----------
-function update(dt: number) {
+function update(dt: number, musicTime: number | null) {
   pulse = Math.max(0, pulse - dt * 4);
   flash = Math.max(0, flash - dt * 2);
   zoomKick = Math.max(0, zoomKick - dt * 3);
@@ -253,8 +263,10 @@ function update(dt: number) {
   const L = LEVELS[lvl];
 
   if (state === "play") {
+    const before = t;
     t += dt;
-    const ramp = 1 + Math.min(t / 90, 0.6);
+    if (musicTime !== null) pulse = soundtrack.pulseAt(musicTime);
+    const ramp = 1 + Math.min(t / RAMP_SECONDS, MAX_RAMP);
     // stadi
     while (stageIdx + 1 < STAGES.length && t >= STAGES[stageIdx + 1].t) { stageIdx++; flash = 1; zoomKick = 1; sfxStage(); }
     // cambio di poligono ogni tanto
@@ -268,11 +280,11 @@ function update(dt: number) {
     const prev = ang;
     ang += d * 9.5 * dt;
     // muri
-    const v = 0.55 * L.speed * ramp;
-    spawnR -= v * dt;
-    for (const w of walls) w.r -= v * dt;
+    const distance = travelAt(t, L) - travelAt(before, L);
+    spawnR -= distance;
+    for (const w of walls) w.r -= distance;
     walls = walls.filter((w) => w.r + w.th > CORE_R);
-    while (spawnR < 1.6) spawnPattern();
+    while (spawnR < 1.6) spawnPattern(musicTime);
     // collisione: muro sul lato dove sta il giocatore
     const n = sides;
     const pr = PLAYER_R;
@@ -288,14 +300,13 @@ function update(dt: number) {
         }
       }
     }
-    music(140 + lvl * 12 + Math.min(t, 60) * 0.3);
   } else {
     rot += dt * 0.25;
     if (state === "dead") deadT += dt;
   }
 }
 function die() {
-  state = "dead"; deadT = 0; flash = 1; sfxDie();
+  state = "dead"; deadT = 0; flash = 1; soundtrack.stop(); sfxDie();
   if (t > best[lvl]) { best[lvl] = t; localStorage.setItem("giro.best", JSON.stringify(best)); }
   lbRank = null;
   showNick(true);
@@ -391,6 +402,12 @@ function hud(hue: number) {
     text(t.toFixed(2), W - 64, 10, 32, "right");
     ctx.fillStyle = "#fff8";
     text(`record ${best[lvl].toFixed(2)}`, W - 64, 42, 12, "right", 600);
+  }
+  if (state === "play") {
+    const status = soundtrack.status;
+    ctx.fillStyle = "#fffa";
+    text(status === "waiting" ? "Caricamento musica…" : status === "silent" ? "Musica non disponibile" : soundtrack.title,
+      W / 2, H - 31, 14, "center", 600);
   }
   if (state === "dead") {
     ctx.fillStyle = "#000c"; ctx.fillRect(0, 58, W, H - 58);
@@ -498,7 +515,17 @@ let last = performance.now();
 function frame(now: number) {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
-  update(dt);
+  const tick = state === "play" ? soundtrack.tick() : null;
+  if (!tick) {
+    update(dt, null);
+  } else {
+    let remaining = tick.elapsed;
+    while (remaining > 0 && state === "play") {
+      const step = Math.min(0.02, remaining);
+      remaining -= step;
+      update(step, tick.time - remaining);
+    }
+  }
   draw();
   requestAnimationFrame(frame);
 }
