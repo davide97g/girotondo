@@ -20,6 +20,12 @@ export class Soundtrack {
   private failed = false;
   private lastTime = 0;
   private lastProgress = 0;
+  // Orologio liscio: audio.currentTime sul telefono avanza a scatti (anche ogni 100-250 ms), e il gioco andava
+  // a strappi, peggio nei livelli veloci. clock avanza col tempo dei frame e si riaggancia piano alla musica
+  // solo quando currentTime cambia davvero. È "srotolato": non torna a zero quando il brano riparte.
+  private clock = 0;
+  private drift = 0;
+  private loops = 0;
   private run = 0;
 
   constructor(muted: boolean) {
@@ -46,6 +52,9 @@ export class Soundtrack {
     this.active = true;
     this.failed = false;
     this.lastTime = 0;
+    this.clock = 0;
+    this.drift = 0;
+    this.loops = 0;
     this.play();
   }
 
@@ -58,21 +67,41 @@ export class Soundtrack {
 
   setMuted(muted: boolean) { this.audio.muted = muted; }
 
-  tick(): { time: number; elapsed: number } | null {
+  tick(dt: number): { time: number; elapsed: number } | null {
     if (this.failed) return null;
     const time = this.audio.currentTime;
     const now = performance.now();
-    const delta = time < this.lastTime
+    const wrapped = time < this.lastTime;
+    const delta = wrapped
       ? this.audio.duration - this.lastTime + time
       : time - this.lastTime;
     this.lastTime = time;
+    if (wrapped && Number.isFinite(this.audio.duration)) this.loops++;
+    const raw = time + this.loops * (Number.isFinite(this.audio.duration) ? this.audio.duration : 0);
     if (delta > 0 || document.hidden) this.lastProgress = now;
     if (now - this.lastProgress > LOAD_TIMEOUT) {
       this.fail();
       return null;
     }
-    const elapsed = document.hidden ? 0 : Math.min(delta, 0.25);
-    return { time, elapsed };
+    // Finché la musica non suona davvero (in caricamento, o bloccata come nell'app installata su iPhone) il gioco
+    // non resta fermo ad aspettarla: va con l'orologio normale (null) e si riaggancia ai battiti appena parte.
+    if (document.hidden || this.status === "waiting") {
+      this.clock = raw; this.drift = 0;
+      return document.hidden ? { time: raw, elapsed: 0 } : null;
+    }
+    const before = this.clock;
+    this.clock += dt * this.audio.playbackRate;
+    if (delta > 0) {
+      // currentTime appena aggiornato: è il momento in cui dice il vero. Lo scarto si recupera piano
+      // (al massimo ±50% di velocità), così il tempo del gioco non torna mai indietro.
+      this.drift = raw - this.clock;
+      if (Math.abs(this.drift) > 0.3) { this.clock = raw; this.drift = 0; }
+    }
+    const fix = Math.max(-dt * 0.5, Math.min(dt * 0.5, this.drift * Math.min(1, dt * 3)));
+    this.clock += fix;
+    this.drift -= fix;
+    const elapsed = Math.max(0, Math.min(this.clock - before, 0.25));
+    return { time: this.clock, elapsed };
   }
 
   pulseAt(time: number) {

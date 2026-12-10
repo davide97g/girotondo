@@ -75,6 +75,23 @@
         font-size: 18px;
         cursor: pointer;
       }
+      #levels {
+        position: fixed;
+        top: max(9px, env(safe-area-inset-top));
+        left: max(10px, env(safe-area-inset-left));
+        height: 40px;
+        padding: 0 14px;
+        border: 2px solid #ffffff40;
+        border-radius: 12px;
+        background: #ffffff18;
+        color: #fff;
+        font: 800 16px "Bricolage Grotesque", system-ui, sans-serif;
+        cursor: pointer;
+        touch-action: manipulation;
+      }
+      #levels[hidden] {
+        display: none;
+      }
       .install {
         position: fixed;
         left: 50%;
@@ -122,6 +139,7 @@
   <body>
     <canvas id="c"></canvas>
     <button id="mute" aria-label="audio">♪</button>
+    <button id="levels" hidden>◀ livelli</button>
     <form class="nick" id="nick" hidden autocomplete="off">
       <input name="nick" maxlength="16" placeholder="il tuo nick" aria-label="nick" enterkeyhint="done" />
       <button type="submit">ok</button>

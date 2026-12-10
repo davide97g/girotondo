@@ -11,11 +11,14 @@ const TAU = Math.PI * 2;
 
 const isTouch = matchMedia("(pointer: coarse)").matches || location.search.includes("touch");
 
+// Risoluzione: sul telefono 1.5x basta (forme piatte) e costa la metà dei pixel di 2x.
+// Se i frame restano lenti scende ancora, fino a 1x (vedi adaptQuality).
 let W = 0, H = 0, DPR = 1;
+let dprCap = isTouch ? 1.5 : 2;
 function resize() {
-  DPR = Math.min(2, devicePixelRatio || 1);
+  DPR = Math.min(dprCap, devicePixelRatio || 1);
   W = cv.clientWidth; H = cv.clientHeight;
-  cv.width = W * DPR; cv.height = H * DPR;
+  cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
 }
 addEventListener("resize", resize);
 resize();
@@ -173,6 +176,7 @@ async function refreshBoard() { lb = await board(10); }
 refreshBoard();
 function showNick(on: boolean) {
   showInstall(on);
+  levelsBtn.hidden = state !== "dead";
   if (!on && typing()) nickInput.blur();
   nickForm.hidden = !on;
 }
@@ -196,7 +200,7 @@ addEventListener("keydown", (e) => {
   if (e.key === " " || e.key === "Enter") action();
   if (state !== "play" && (e.key === "ArrowUp" || e.key === "w")) lvl = (lvl + 1) % LEVELS.length;
   if (state !== "play" && (e.key === "ArrowDown" || e.key === "s")) lvl = (lvl + LEVELS.length - 1) % LEVELS.length;
-  if (e.key === "Escape" && state === "play") { state = "menu"; soundtrack.stop(); showNick(true); }
+  if (e.key === "Escape" && state !== "menu") toMenu();
   if (e.key === "m") toggleMute();
 });
 addEventListener("keyup", (e) => { keys.delete(e.key); if (e.key === "Meta") keys.clear(); });
@@ -221,6 +225,14 @@ function action() {
   reset(); state = "play"; soundtrack.start(); showNick(false); goFullscreen();
   return true;
 }
+// Torna alla home (scelta del livello). Da fine partita col bottone "livelli", o con Esc.
+function toMenu() {
+  if (state === "play") soundtrack.stop();
+  state = "menu"; releaseAll(); reset(); showNick(true);
+}
+const levelsBtn = document.getElementById("levels")!;
+levelsBtn.addEventListener("pointerdown", (e) => { e.stopPropagation(); e.preventDefault(); audioInit(); toMenu(); });
+levelsBtn.addEventListener("touchstart", (e) => e.stopPropagation(), { passive: true });
 function dirInput() {
   if (state !== "play") return 0;
   let d = touchDir;
@@ -301,7 +313,9 @@ function update(dt: number, musicTime: number | null) {
     const distance = travelAt(t, L) - travelAt(before, L);
     spawnR -= distance;
     for (const w of walls) w.r -= distance;
-    walls = walls.filter((w) => w.r + w.th > CORE_R);
+    let k = 0;
+    for (const w of walls) if (w.r + w.th > CORE_R) walls[k++] = w;
+    walls.length = k;
     while (spawnR < 1.6) spawnPattern(musicTime);
     // collisione: muro sul lato dove sta il giocatore
     const n = sides;
@@ -340,6 +354,7 @@ function poly(cx: number, cy: number, r: number, n: number, a0: number) {
   }
   ctx.closePath();
 }
+const cosA = new Float64Array(16), sinA = new Float64Array(16);
 function draw() {
   const L = LEVELS[lvl];
   const hue = L.hues[0] + (L.hues[1] - L.hues[0]) * (0.5 + 0.5 * Math.sin(t * 0.5)) + stageIdx * 12;
@@ -364,22 +379,26 @@ function draw() {
     ctx.fill();
   }
   // muri (trapezi)
+  // Tutti i muri in un solo tracciato, un solo fill. Niente shadowBlur (sul telefono è la cosa più lenta del
+  // canvas): l'alone è un contorno largo e trasparente sullo stesso tracciato.
   const wallCol = `hsl(${hue},90%,${62 + pulse * 15}%)`;
-  ctx.fillStyle = wallCol;
-  ctx.shadowColor = wallCol; ctx.shadowBlur = 14;
+  const nn = Math.ceil(n);
+  for (let i = 0; i <= nn; i++) { cosA[i] = Math.cos(sideAng(i, n)); sinA[i] = Math.sin(sideAng(i, n)); }
+  ctx.beginPath();
   for (const w of walls) {
-    if (w.side >= Math.ceil(n)) continue;
+    if (w.side >= nn) continue;
     const r0 = Math.max(CORE_R, w.r) * scale, r1 = (w.r + w.th) * scale;
-    if (r1 <= r0) continue;
-    const a0 = sideAng(w.side, n), a1 = sideAng(w.side + 1, n);
-    ctx.beginPath();
-    ctx.moveTo(Math.cos(a0) * r0, Math.sin(a0) * r0);
-    ctx.lineTo(Math.cos(a1) * r0, Math.sin(a1) * r0);
-    ctx.lineTo(Math.cos(a1) * r1, Math.sin(a1) * r1);
-    ctx.lineTo(Math.cos(a0) * r1, Math.sin(a0) * r1);
-    ctx.fill();
+    if (r1 <= r0 || r0 > R) continue;
+    const c0 = cosA[w.side], s0 = sinA[w.side], c1 = cosA[w.side + 1], s1 = sinA[w.side + 1];
+    ctx.moveTo(c0 * r0, s0 * r0);
+    ctx.lineTo(c1 * r0, s1 * r0);
+    ctx.lineTo(c1 * r1, s1 * r1);
+    ctx.lineTo(c0 * r1, s0 * r1);
+    ctx.closePath();
   }
-  ctx.shadowBlur = 0;
+  ctx.strokeStyle = wallCol; ctx.lineJoin = "round";
+  ctx.globalAlpha = 0.28; ctx.lineWidth = 10; ctx.stroke();
+  ctx.globalAlpha = 1; ctx.fillStyle = wallCol; ctx.fill();
   // nucleo
   poly(0, 0, CORE_R * scale * (1 + pulse * 0.15), n, 0);
   ctx.fillStyle = dark; ctx.fill();
@@ -396,9 +415,9 @@ function draw() {
     ctx.lineTo(-sz * 0.25, 0);
     ctx.lineTo(-sz * 0.6, sz * 0.75);
     ctx.closePath();
-    ctx.fillStyle = state === "dead" ? "#fff" : `hsl(${hue + 180},100%,85%)`;
-    ctx.shadowColor = ctx.fillStyle; ctx.shadowBlur = 10;
-    ctx.fill();
+    const pc = state === "dead" ? "#fff" : `hsl(${hue + 180},100%,85%)`;
+    ctx.strokeStyle = pc; ctx.globalAlpha = 0.35; ctx.lineWidth = 6; ctx.stroke();
+    ctx.globalAlpha = 1; ctx.fillStyle = pc; ctx.fill();
     ctx.restore();
   }
   ctx.restore();
@@ -416,7 +435,7 @@ function hud(hue: number) {
   if (state === "play" || state === "dead") {
     ctx.fillStyle = "#000a"; ctx.fillRect(0, 0, W, 58);
     ctx.fillStyle = "#fff";
-    text(STAGES[stageIdx].label, 14, 12, 26, "left");
+    if (state === "play") text(STAGES[stageIdx].label, 14, 12, 26, "left");
     text(t.toFixed(2), W - 64, 10, 32, "right");
     ctx.fillStyle = "#fff8";
     text(`record ${best[lvl].toFixed(2)}`, W - 64, 42, 12, "right", 600);
@@ -433,12 +452,12 @@ function hud(hue: number) {
     ctx.fillStyle = `hsl(${hue},90%,70%)`;
     text("TUTTI GIÙ!", W / 2, y, s * 0.08); y += s * 0.095;
     ctx.fillStyle = "#fff";
-    text(`${t.toFixed(2)} s${t >= best[lvl] && t > 0 ? " · nuovo record" : ""}`, W / 2, y, s * 0.04, "center", 600); y += s * 0.055;
+    text(`${t.toFixed(2)} s · ${STAGES[stageIdx].label}${t >= best[lvl] && t > 0 ? " · nuovo record" : ""}`, W / 2, y, s * 0.04, "center", 600); y += s * 0.055;
     ctx.fillStyle = "#fffa";
     text(`in classifica: ${(total() / 100).toFixed(2)} s (somma dei record dei 4 livelli)`, W / 2, y, s * 0.026, "center", 600); y += s * 0.06;
     y = podium(hue, y, Math.min(W * 0.9, 460));
     ctx.fillStyle = "#fffa";
-    text(isTouch ? "tocca per riprovare" : "spazio per riprovare · esc per il menu", W / 2, Math.min(y + s * 0.02, H * 0.78), s * 0.028, "center", 600);
+    text(isTouch ? "tocca per riprovare · ◀ livelli in alto per cambiare" : "spazio per riprovare · esc o ◀ livelli per cambiare", W / 2, Math.min(y + s * 0.02, H * 0.78), s * 0.028, "center", 600);
   }
   if (state === "menu") {
     const L = LEVELS[lvl];
@@ -530,10 +549,21 @@ function podium(hue: number, y: number, w: number) {
 
 // ---------- loop ----------
 let last = performance.now();
+// Qualità adattiva: se in partita i frame stanno sopra ~22 ms (meno di 45 fps) per un secondo, abbassa la risoluzione.
+let slowAcc = 0, slowN = 0;
+function adaptQuality(dt: number) {
+  if (state !== "play" || document.hidden || dprCap <= 1) { slowAcc = slowN = 0; return; }
+  slowAcc += dt; slowN++;
+  if (slowAcc < 1) return;
+  const avg = slowAcc / slowN;
+  slowAcc = slowN = 0;
+  if (avg > 0.022) { dprCap = Math.max(1, dprCap - 0.25); resize(); }
+}
 function frame(now: number) {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
-  const tick = state === "play" ? soundtrack.tick() : null;
+  const tick = state === "play" ? soundtrack.tick(dt) : null;
+  adaptQuality(dt);
   if (!tick) {
     update(dt, null);
   } else {
