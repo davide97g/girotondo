@@ -70,6 +70,106 @@ export function setNick(nick: string) {
   }).catch(() => {});
 }
 
+// ---- Biglietto della partita (dal 10/12/2026) ----
+// Il server apre la partita e tiene l'ora (POST /runs, al caricamento e dopo ogni punteggio); mentre si gioca il
+// gioco manda il punteggio ogni 10 s (liveScore); se il server lo chiede, un token Cloudflare Turnstile invisibile.
+// Tutto in sottofondo e mai bloccante: senza rete si gioca lo stesso.
+let run: string | null = null;
+let lastRun: { id: string; t: number } | null = null;
+let live: (() => number) | null = null;
+/** Il punteggio della partita in corso, letto ogni 10 s mentre la pagina è visibile. */
+export function liveScore(fn: () => number) {
+  live = fn;
+}
+function post(path: string, b: unknown) {
+  return fetch(`${API}${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) });
+}
+async function openRun() {
+  run = null;
+  try {
+    const r = await post("/runs", { player: player().id, game: GAME, live: !!live });
+    if (!r.ok) return;
+    const b = (await r.json()) as { run: string; ts: string | null };
+    run = b.run;
+    if (b.ts)
+      void turnstile(b.ts).then((token) => {
+        if (token) post(`/runs/${b.run}/ts`, { token }).catch(() => {});
+      });
+  } catch {
+    /* offline: la partita va lo stesso */
+  }
+}
+// Il biglietto per un punteggio: quello aperto, o lo stesso di pochi secondi fa (pista + totale, giorno + sempre).
+function takeRun(): string | null {
+  if (run) {
+    lastRun = { id: run, t: Date.now() };
+    void openRun();
+    return lastRun.id;
+  }
+  return lastRun && Date.now() - lastRun.t < 8000 ? lastRun.id : null;
+}
+function ping() {
+  if (!run || !live || document.hidden) return;
+  let s = 0;
+  try {
+    s = Math.max(0, Math.floor(Number(live()) || 0));
+  } catch {
+    return;
+  }
+  post(`/runs/${run}/ping`, { score: s }).catch(() => {});
+}
+let tsApi: Promise<any> | null = null;
+function turnstile(sitekey: string): Promise<string | null> {
+  tsApi ??= new Promise((ok) => {
+    const s = document.createElement("script");
+    s.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+    s.async = true;
+    s.onload = () => ok((window as any).turnstile ?? null);
+    s.onerror = () => ok(null);
+    document.head.appendChild(s);
+  });
+  return tsApi.then(
+    (t) =>
+      t &&
+      new Promise<string | null>((ok) => {
+        const el = document.createElement("div");
+        el.style.cssText = "position:fixed;right:8px;bottom:8px;z-index:2147483647";
+        document.body.appendChild(el);
+        let done = false;
+        let id: string | undefined;
+        const end = (v: string | null) => {
+          if (done) return;
+          done = true;
+          ok(v);
+          setTimeout(() => {
+            try {
+              if (id) t.remove(id);
+            } catch {
+              /* niente */
+            }
+            el.remove();
+          }, 0);
+        };
+        try {
+          id = t.render(el, {
+            sitekey,
+            appearance: "interaction-only",
+            callback: (v: string) => end(v),
+            "error-callback": () => end(null),
+            "timeout-callback": () => end(null),
+          });
+        } catch {
+          end(null);
+        }
+        setTimeout(() => end(null), 20_000);
+      }),
+  );
+}
+setTimeout(openRun, 0); // dopo il main: liveScore è già registrato
+setInterval(ping, 10_000);
+document.addEventListener("visibilitychange", ping);
+// ---- fine biglietto ----
+
 type Pending = { score: number; floor: number; combo: number };
 // Manda il punteggio; se la rete manca tiene il migliore in sospeso e riprova alla prossima.
 export async function submit(score: number, floor: number, combo: number): Promise<number | null> {
@@ -85,7 +185,7 @@ export async function submit(score: number, floor: number, combo: number): Promi
     const r = await fetch(`${API}/scores`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ player: p.id, game: GAME, nick: p.nick, ...send }),
+      body: JSON.stringify({ player: p.id, game: GAME, nick: p.nick, ...send , run: takeRun() }),
     });
     if (!r.ok) throw new Error(String(r.status));
     try {
