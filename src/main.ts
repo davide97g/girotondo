@@ -1,5 +1,5 @@
 // Girotondo — arena polare che gira: una pallina orbita al centro, anelli spezzati arrivano da fuori.
-// Sinistra/destra (frecce, A/D, o tieni premuta una metà dello schermo). Sopravvivi.
+// Sinistra/destra (frecce, o tieni premuta una metà dello schermo). Sopravvivi.
 
 import { Soundtrack } from "./soundtrack";
 import { showInstall } from "./install";
@@ -178,23 +178,28 @@ function showNick(on: boolean) {
 }
 
 // ---------- input ----------
+// Si gira solo con le frecce (desktop) o tenendo premuto il dito (telefono). Il mouse fa solo partire.
 const keys = new Set<string>();
 let touchDir = 0;
-const held = new Map<number, number>(); // pointerId -> direzione, per le dita sullo schermo
-const syncPad = () => { let d = 0; for (const v of held.values()) d += v; touchDir = Math.sign(d); };
-function releaseAll() { keys.clear(); held.clear(); touchDir = 0;  }
+const ignored = new Set<number>(); // dita che hanno fatto partire la partita: non sterzano finché non si alzano
+let startTs = -1e9; // istante del tocco che ha fatto partire la partita
+function releaseAll() { keys.clear(); touchDir = 0; }
 addEventListener("blur", releaseAll);
 document.addEventListener("visibilitychange", () => document.hidden && releaseAll());
+document.addEventListener("fullscreenchange", releaseAll);
+document.addEventListener("webkitfullscreenchange", releaseAll);
 addEventListener("keydown", (e) => {
   if (typing()) return;
-  keys.add(e.key);
+  // con Cmd premuto il Mac non manda i keyup: niente tasti "incastrati"
+  if (e.metaKey || e.ctrlKey || e.altKey) { keys.clear(); return; }
+  if (e.key === "ArrowLeft" || e.key === "ArrowRight") { keys.add(e.key); e.preventDefault(); }
   if (e.key === " " || e.key === "Enter") action();
   if (state !== "play" && (e.key === "ArrowUp" || e.key === "w")) lvl = (lvl + 1) % LEVELS.length;
   if (state !== "play" && (e.key === "ArrowDown" || e.key === "s")) lvl = (lvl + LEVELS.length - 1) % LEVELS.length;
   if (e.key === "Escape" && state === "play") { state = "menu"; soundtrack.stop(); showNick(true); }
   if (e.key === "m") toggleMute();
 });
-addEventListener("keyup", (e) => keys.delete(e.key));
+addEventListener("keyup", (e) => { keys.delete(e.key); if (e.key === "Meta") keys.clear(); });
 // schermo intero alla partenza (dentro il gesto). iPhone non ha la Fullscreen API per le pagine:
 // lì serve "Aggiungi alla schermata Home" (meta apple-mobile-web-app-capable).
 function goFullscreen() {
@@ -212,30 +217,43 @@ function action() {
   if (state !== "menu" && (state !== "dead" || deadT <= 0.4)) return false;
   audioInit();
   if (nickInput.value.trim() !== (player().nick || "")) setNick(nickInput.value);
+  releaseAll();
   reset(); state = "play"; soundtrack.start(); showNick(false); goFullscreen();
   return true;
 }
 function dirInput() {
+  if (state !== "play") return 0;
   let d = touchDir;
-  if (keys.has("ArrowLeft") || keys.has("a") || keys.has("A")) d -= 1;
-  if (keys.has("ArrowRight") || keys.has("d") || keys.has("D")) d += 1;
+  if (keys.has("ArrowLeft")) d -= 1;
+  if (keys.has("ArrowRight")) d += 1;
   return Math.sign(d);
 }
-// tocco (e mouse): tieni premuta la metà sinistra o destra dello schermo; niente bottoni a schermo.
-// Menu e fine partita: un tocco parte, in alto (sul titolo) cambia livello.
+// Menu e fine partita: un tocco/click parte, in alto (sul titolo) cambia livello. Non sterza.
 cv.addEventListener("pointerdown", (e) => {
   e.preventDefault();
   audioInit();
-  if (state !== "play") {
-    if (state === "menu" && e.offsetY < H * 0.25) { lvl = (lvl + (e.offsetX > W / 2 ? 1 : LEVELS.length - 1)) % LEVELS.length; return; }
-    if (!action()) return;
-  }
-  cv.setPointerCapture(e.pointerId);
-  held.set(e.pointerId, e.offsetX < W / 2 ? -1 : 1);
-  syncPad();
+  if (state === "play") return;
+  if (state === "menu" && e.offsetY < H * 0.25) { lvl = (lvl + (e.offsetX > W / 2 ? 1 : LEVELS.length - 1)) % LEVELS.length; return; }
+  if (action()) startTs = e.timeStamp;
 });
-const lift = (e: PointerEvent) => { held.delete(e.pointerId); syncPad(); };
-for (const ev of ["pointerup", "pointercancel", "lostpointercapture"] as const) cv.addEventListener(ev, lift);
+// Sterzo col dito: ricalcolato a ogni evento dalle dita davvero appoggiate sul canvas (targetTouches),
+// così un touchend perso non lascia la freccia a girare da sola.
+function readTouches(e: TouchEvent) {
+  e.preventDefault();
+  // il dito che fa partire (pointerdown e touchstart arrivano insieme, in un ordine che cambia col browser)
+  if (e.type === "touchstart" && (state !== "play" || Math.abs(e.timeStamp - startTs) < 150))
+    for (const t of Array.from(e.changedTouches)) ignored.add(t.identifier);
+  const live = new Set<number>();
+  const half = cv.getBoundingClientRect().left + cv.clientWidth / 2;
+  let d = 0;
+  for (const t of Array.from(e.targetTouches)) {
+    live.add(t.identifier);
+    if (!ignored.has(t.identifier)) d += t.clientX < half ? -1 : 1;
+  }
+  for (const id of ignored) if (!live.has(id)) ignored.delete(id);
+  touchDir = state === "play" ? Math.sign(d) : 0;
+}
+for (const ev of ["touchstart", "touchmove", "touchend", "touchcancel"] as const) cv.addEventListener(ev, readTouches, { passive: false });
 cv.addEventListener("contextmenu", (e) => e.preventDefault());
 function toggleMute() {
   muted = !muted; localStorage.setItem("giro.mute", muted ? "1" : "0");
@@ -434,7 +452,7 @@ function hud(hue: number) {
     ctx.fillStyle = "#fff";
     text(isTouch ? "tocca per giocare" : "SPAZIO per giocare", W / 2, H * 0.7, s * 0.042);
     ctx.fillStyle = "#fff9";
-    text(isTouch ? "tieni premuto a sinistra o a destra per girare · tocca il titolo per cambiare livello" : "← → o A D per girare · ↑ ↓ cambia livello · M audio", W / 2, H * 0.7 + s * 0.06, s * 0.024, "center", 600);
+    text(isTouch ? "tieni premuto a sinistra o a destra per girare · tocca il titolo per cambiare livello" : "← → per girare · ↑ ↓ cambia livello · M audio", W / 2, H * 0.7 + s * 0.06, s * 0.024, "center", 600);
   }
 }
 const MEDAL = ["#f5c542", "#c9d1d9", "#d08a4a"];

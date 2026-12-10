@@ -10,4 +10,4 @@ Gioca: https://videogiochi.davideghiotto.it/girotondo/
 bun run dev   # build + http://localhost:5393
 ```
 
-Comandi: ← → o A D, ↑ ↓ cambia livello, spazio per partire, M audio. Sui telefoni due bottoni sotto il campo.
+Comandi: ← → per girare (solo frecce), ↑ ↓ cambia livello, spazio per partire, M audio. Sul telefono tieni premuta la metà sinistra o destra dello schermo; il tocco che fa partire la partita non sterza. Il mouse non sterza.
